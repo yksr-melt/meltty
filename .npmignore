@@ -1,0 +1,6 @@
+src/
+.github/
+scripts/
+test_kill_logic.ts
+tsconfig.json
+dist/meltty-macos-*
