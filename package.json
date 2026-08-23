@@ -1,6 +1,6 @@
 {
   "name": "meltty",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "A terminal UI for monitoring TTYs and processes",
   "main": "dist/index.js",
   "bin": {
