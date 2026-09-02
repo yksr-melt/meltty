@@ -168,11 +168,7 @@ function displayCommand(
   return shortenCommand(command);
 }
 
-function isMelttyProcess(pid: number, command: string): boolean {
-  if (pid === process.pid) {
-    return true;
-  }
-
+function looksLikeMelttyCommand(command: string): boolean {
   return /[/\\]meltty[/\\](?:dist[/\\]index\.js|src[/\\]index\.ts)\b/.test(
     command
   );
@@ -197,7 +193,16 @@ function melttyProcessInfo(
   };
 }
 
-function parsePSLine(line: string): ProcessInfo | null {
+interface RawProcess {
+  pid: number;
+  ppid: number;
+  tty: string;
+  rss: number;
+  cpu: number;
+  command: string;
+}
+
+function parseRawLine(line: string): RawProcess | null {
   const match = line.match(
     /^\s*(\d+)\s+(\d+)\s+(\S+)\s+(\d+)\s+([\d.]+)\s+(.*)$/
   );
@@ -206,50 +211,145 @@ function parsePSLine(line: string): ProcessInfo | null {
     return null;
   }
 
-  const pid = Number(match[1]);
-  const ppid = Number(match[2]);
-  const tty = match[3];
-  const rss = Number(match[4]);
-  const cpu = Number(match[5]);
   const command = match[6].trim();
 
   if (!command) {
     return null;
   }
 
-  if (isMelttyProcess(pid, command)) {
-    return melttyProcessInfo(pid, ppid, tty, rss, cpu);
-  }
-
-  const category = classifyCommand(command);
-
   return {
-    pid,
-    ppid,
-    tty,
-    rss,
-    cpu,
+    pid: Number(match[1]),
+    ppid: Number(match[2]),
+    tty: match[3],
+    rss: Number(match[4]),
+    cpu: Number(match[5]),
     command,
-    displayCommand: displayCommand(command, category),
-    category,
   };
 }
 
+/**
+ * Processes launched via a dev loader (npm run dev -> tsx -> meltty, or a
+ * transpile helper spawned by meltty itself) are meltty in disguise, not
+ * separate applications. Walk the process tree from meltty's own pid to
+ * find them all: every descendant (children meltty itself spawned, direct
+ * or indirect), plus every non-shell ancestor up to the terminal's shell.
+ */
+function findMelttyFamily(processes: RawProcess[]): Set<number> {
+  const byPid = new Map<number, RawProcess>();
+  const childrenByPpid = new Map<number, number[]>();
+
+  for (const proc of processes) {
+    byPid.set(proc.pid, proc);
+
+    if (!childrenByPpid.has(proc.ppid)) {
+      childrenByPpid.set(proc.ppid, []);
+    }
+    childrenByPpid.get(proc.ppid)!.push(proc.pid);
+  }
+
+  const family = new Set<number>([process.pid]);
+
+  const queue = [process.pid];
+  while (queue.length > 0) {
+    const current = queue.shift()!;
+
+    for (const childPid of childrenByPpid.get(current) ?? []) {
+      if (!family.has(childPid)) {
+        family.add(childPid);
+        queue.push(childPid);
+      }
+    }
+  }
+
+  let ancestorPid = byPid.get(process.pid)?.ppid;
+  while (ancestorPid !== undefined) {
+    const ancestor = byPid.get(ancestorPid);
+
+    if (!ancestor) {
+      break;
+    }
+
+    const category = classifyCommand(ancestor.command);
+
+    if (category === "shell" || category === "login") {
+      break;
+    }
+
+    family.add(ancestor.pid);
+    ancestorPid = ancestor.ppid;
+  }
+
+  for (const proc of processes) {
+    if (looksLikeMelttyCommand(proc.command)) {
+      family.add(proc.pid);
+    }
+  }
+
+  return family;
+}
+
+export async function getProcessCwd(
+  pid: number
+): Promise<string | undefined> {
+  try {
+    const { stdout } = await execFileAsync("lsof", [
+      "-a",
+      "-p",
+      String(pid),
+      "-d",
+      "cwd",
+      "-Fn",
+    ]);
+
+    const line = stdout
+      .split("\n")
+      .find((entry) => entry.startsWith("n"));
+
+    return line ? line.slice(1) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export async function scanProcesses(): Promise<ProcessInfo[]> {
-  const { stdout } = await execFileAsync("ps", [
+  const psPromise = execFileAsync("ps", [
     "-axo",
     "pid=,ppid=,tty=,rss=,%cpu=,command=",
   ]);
+  const psPid = psPromise.child.pid;
+  const { stdout } = await psPromise;
 
-  return stdout
+  const rawProcesses = stdout
     .split("\n")
-    .map(parsePSLine)
+    .map(parseRawLine)
     .filter(
-      (process): process is ProcessInfo =>
-        process !== null &&
-        process.tty !== "??" &&
-        process.tty !== "?"
+      (raw): raw is RawProcess =>
+        raw !== null &&
+        raw.pid !== psPid &&
+        raw.tty !== "??" &&
+        raw.tty !== "?"
     );
+
+  const melttyFamily = findMelttyFamily(rawProcesses);
+
+  return rawProcesses.map((raw) => {
+    if (melttyFamily.has(raw.pid)) {
+      return melttyProcessInfo(raw.pid, raw.ppid, raw.tty, raw.rss, raw.cpu);
+    }
+
+    const category = classifyCommand(raw.command);
+
+    return {
+      pid: raw.pid,
+      ppid: raw.ppid,
+      tty: raw.tty,
+      rss: raw.rss,
+      cpu: raw.cpu,
+      command: raw.command,
+      displayCommand: displayCommand(raw.command, category),
+      category,
+    };
+  });
 }
 
 export async function scanTTYs(): Promise<TTYInfo[]> {
@@ -276,19 +376,32 @@ export async function scanTTYs(): Promise<TTYInfo[]> {
         (a, b) => a.pid - b.pid
       );
 
-      const mainProcesses = [...sortedProcesses]
-        .sort((a, b) => {
-          const priority =
-            categoryPriority[a.category] -
-            categoryPriority[b.category];
+      const prioritized = [...sortedProcesses].sort((a, b) => {
+        const priority =
+          categoryPriority[a.category] - categoryPriority[b.category];
 
-          if (priority !== 0) {
-            return priority;
-          }
+        if (priority !== 0) {
+          return priority;
+        }
 
-          return b.cpu - a.cpu || b.rss - a.rss;
-        })
-        .slice(0, 3);
+        return a.pid - b.pid;
+      });
+
+      const seenLabels = new Set<string>();
+      const mainProcesses: ProcessInfo[] = [];
+
+      for (const candidate of prioritized) {
+        if (seenLabels.has(candidate.displayCommand)) {
+          continue;
+        }
+
+        seenLabels.add(candidate.displayCommand);
+        mainProcesses.push(candidate);
+
+        if (mainProcesses.length === 3) {
+          break;
+        }
+      }
 
       const cpu = sortedProcesses.reduce(
         (sum, process) => sum + process.cpu,

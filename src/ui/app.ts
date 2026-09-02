@@ -1,4 +1,5 @@
 import blessed from "neo-blessed";
+import os from "node:os";
 
 import { parseCommand } from "../command/parser";
 import {
@@ -25,7 +26,8 @@ import {
 } from "./detail";
 import { showSettings } from "./settings";
 import { showConfirm } from "./confirm";
-import { getTheme } from "./theme";
+import { resolveTheme } from "./theme";
+import { sparkline } from "./graph";
 
 type Overlay =
   | "none"
@@ -54,12 +56,24 @@ export function createApp(settings: MelttySettings) {
     tags: false,
   });
 
-  const list = blessed.list({
+  const graphBox = blessed.box({
     parent: screen,
     top: 2,
     left: 1,
     width: "100%-2",
-    height: "100%-4",
+    height: 4,
+    tags: false,
+    border: {
+      type: "line",
+    },
+  });
+
+  const list = blessed.list({
+    parent: screen,
+    top: 6,
+    left: 1,
+    width: "100%-2",
+    height: "100%-8",
     keys: true,
     vi: true,
     mouse: true,
@@ -88,6 +102,63 @@ export function createApp(settings: MelttySettings) {
   let statusMessage = "";
   let refreshPaused = false;
   let commandSelectionTTY: string | undefined;
+
+  const cpuCores = os.cpus().length || 1;
+  const historyLimit = 300;
+  const cpuHistory: number[] = [];
+  const memHistory: number[] = [];
+
+  function sampleUsage(ttys: TTYInfo[]) {
+    const totalCpu = ttys.reduce((sum, tty) => sum + tty.cpu, 0);
+    const totalRssKB = ttys.reduce((sum, tty) => sum + tty.rss, 0);
+    const memPercent = ((totalRssKB * 1024) / os.totalmem()) * 100;
+
+    cpuHistory.push(totalCpu);
+    memHistory.push(memPercent);
+
+    if (cpuHistory.length > historyLimit) {
+      cpuHistory.shift();
+    }
+
+    if (memHistory.length > historyLimit) {
+      memHistory.shift();
+    }
+  }
+
+  function graphContentWidth(): number {
+    return Math.max(10, contentWidth() - 2);
+  }
+
+  function renderGraph() {
+    const theme = resolveTheme(settings.theme, settings.themeOverrides);
+
+    graphBox.style = {
+      fg: theme.fg,
+      bg: theme.bg,
+      border: {
+        fg: theme.border,
+      },
+    };
+
+    const width = graphContentWidth();
+    const sparkWidth = Math.max(5, width - 11);
+    const latestCpu = cpuHistory[cpuHistory.length - 1] ?? 0;
+    const latestMem = memHistory[memHistory.length - 1] ?? 0;
+
+    const cpuLine = `CPU ${sparkline(
+      cpuHistory,
+      sparkWidth,
+      cpuCores * 100
+    )} ${`${latestCpu.toFixed(1)}%`.padStart(6)}`;
+
+    const memLine = `MEM ${sparkline(
+      memHistory,
+      sparkWidth,
+      100
+    )} ${`${latestMem.toFixed(1)}%`.padStart(6)}`;
+
+    graphBox.setContent(`${cpuLine}\n${memLine}`);
+  }
 
   function pauseRefresh() {
     refreshPaused = true;
@@ -135,7 +206,7 @@ export function createApp(settings: MelttySettings) {
       return;
     }
 
-    const theme = getTheme(settings.theme);
+    const theme = resolveTheme(settings.theme, settings.themeOverrides);
 
     statusMessage = message;
     footer.style = {
@@ -151,7 +222,7 @@ export function createApp(settings: MelttySettings) {
       return;
     }
 
-    const theme = getTheme(settings.theme);
+    const theme = resolveTheme(settings.theme, settings.themeOverrides);
 
     statusMessage = "";
     footer.style = {
@@ -162,7 +233,7 @@ export function createApp(settings: MelttySettings) {
   }
 
   function applyTheme() {
-    const theme = getTheme(settings.theme);
+    const theme = resolveTheme(settings.theme, settings.themeOverrides);
 
     screen.style = {
       fg: theme.fg,
@@ -207,12 +278,14 @@ export function createApp(settings: MelttySettings) {
       formatTTYHeader(contentWidth(), settings)
     );
     footer.setContent(footerText());
+    renderGraph();
   }
 
   function renderList(preferredTTY?: string) {
     header.setContent(
       formatTTYHeader(contentWidth(), settings)
     );
+    renderGraph();
 
     list.setItems(
       formatTTYList(
@@ -251,12 +324,14 @@ export function createApp(settings: MelttySettings) {
     list.keys = false;
     list.vi = false;
     header.hide();
+    graphBox.hide();
     list.hide();
     footer.hide();
   }
 
   function showMain(preferredTTY?: string) {
     header.show();
+    graphBox.show();
     list.show();
     footer.show();
     list.keys = true;
@@ -296,6 +371,7 @@ export function createApp(settings: MelttySettings) {
     try {
       const ttys = await scanTTYs();
       scanInFlight = false;
+      sampleUsage(ttys);
 
       if (refreshPaused || blocksRefresh()) {
         currentTTYs = ttys;
@@ -355,7 +431,7 @@ export function createApp(settings: MelttySettings) {
     detailView = showTTYDetail(
       screen,
       tty,
-      settings.theme,
+      resolveTheme(settings.theme, settings.themeOverrides),
       () => {
         const closedTTY = selectedDetailTTY;
         detailView = undefined;
@@ -380,7 +456,6 @@ export function createApp(settings: MelttySettings) {
     showSettings(
       screen,
       settings,
-      settings.theme,
       (newSettings) => {
         Object.assign(settings, newSettings);
         overlay = "none";
@@ -418,7 +493,7 @@ export function createApp(settings: MelttySettings) {
       return;
     }
 
-    const theme = getTheme(settings.theme);
+    const theme = resolveTheme(settings.theme, settings.themeOverrides);
     overlay = "help";
 
     const help = blessed.box({
@@ -496,7 +571,7 @@ export function createApp(settings: MelttySettings) {
 
     showConfirm(
       screen,
-      settings.theme,
+      resolveTheme(settings.theme, settings.themeOverrides),
       `Kill PID ${result.pid} (${result.label}) on ${result.tty}?`,
       (confirmed) => {
         const ttyToRestore = selectedTTY;
@@ -563,6 +638,7 @@ export function createApp(settings: MelttySettings) {
         return;
 
       case "refresh":
+        screen.alloc();
         restoreMainView();
         void refresh();
         return;
@@ -596,7 +672,7 @@ export function createApp(settings: MelttySettings) {
 
     commandSelectionTTY = selectedTTYName();
 
-    const theme = getTheme(settings.theme);
+    const theme = resolveTheme(settings.theme, settings.themeOverrides);
     overlay = "command";
     pauseRefresh();
     footer.hide();
@@ -670,6 +746,7 @@ export function createApp(settings: MelttySettings) {
       return;
     }
 
+    screen.alloc();
     void refresh();
   });
 
@@ -677,7 +754,14 @@ export function createApp(settings: MelttySettings) {
     openCommand();
   });
 
-  screen.on("resize", () => {
+  function hardRedraw() {
+    // Forces a full, non-differential repaint. neo-blessed's own resize
+    // handler already does this, but under some terminal/multiplexer
+    // setups a resize (or other desync) leaves stale cells on screen that
+    // never get overwritten again; alloc() clears the diff buffer so the
+    // next render draws every cell from scratch.
+    screen.alloc();
+
     if (detailView) {
       const detailTTY = currentTTYs.find(
         (tty) => tty.tty === selectedDetailTTY
@@ -692,7 +776,12 @@ export function createApp(settings: MelttySettings) {
       return;
     }
 
+    applyTheme();
     renderList();
+  }
+
+  screen.on("resize", () => {
+    hardRedraw();
   });
 
   function start() {

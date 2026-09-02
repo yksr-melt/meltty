@@ -1,15 +1,13 @@
 import blessed from "neo-blessed";
 
-import { getTheme } from "./theme";
+import type { Theme } from "./theme";
 
 export function showConfirm(
   screen: any,
-  themeName: string,
+  theme: Theme,
   message: string,
   onResult: (confirmed: boolean) => void
 ): void {
-  const theme = getTheme(themeName);
-
   const box = blessed.box({
     parent: screen,
     top: "center",

@@ -2,8 +2,9 @@ import blessed from "neo-blessed";
 import { execFile } from "node:child_process";
 
 import type { ProcessInfo, TTYInfo } from "../process/types";
+import { getProcessCwd } from "../process/scanner";
 
-import { getTheme } from "./theme";
+import type { Theme } from "./theme";
 
 export interface TTYDetailView {
   close: () => void;
@@ -20,11 +21,7 @@ function formatMemory(rss: number): string {
 }
 
 function commandLabel(process: ProcessInfo): string {
-  if (process.category === "shell") {
-    return process.displayCommand;
-  }
-
-  return process.command;
+  return process.displayCommand;
 }
 
 function processLines(tty: TTYInfo): string[] {
@@ -43,8 +40,13 @@ function processLines(tty: TTYInfo): string[] {
   });
 }
 
+function primaryPid(tty: TTYInfo): number | undefined {
+  return (tty.mainProcesses[0] ?? tty.processes[0])?.pid;
+}
+
 function buildLines(
   tty: TTYInfo | undefined,
+  cwd: string | undefined,
   message?: string
 ): string[] {
   if (!tty) {
@@ -60,6 +62,7 @@ function buildLines(
   const lines = [
     `TTY       : ${tty.tty}`,
     `Status    : ${tty.status}`,
+    `Directory : ${cwd ?? "(unknown)"}`,
     `Processes : ${tty.processCount}`,
     `CPU       : ${tty.cpu.toFixed(1)}%`,
     `Memory    : ${formatMemory(tty.rss)}`,
@@ -82,7 +85,10 @@ function buildLines(
   return lines;
 }
 
-function buildCopyText(tty: TTYInfo | undefined): string {
+function buildCopyText(
+  tty: TTYInfo | undefined,
+  cwd: string | undefined
+): string {
   if (!tty) {
     return "TTY no longer exists";
   }
@@ -90,6 +96,7 @@ function buildCopyText(tty: TTYInfo | undefined): string {
   const lines = [
     `TTY       : ${tty.tty}`,
     `Status    : ${tty.status}`,
+    `Directory : ${cwd ?? "(unknown)"}`,
     `Processes : ${tty.processCount}`,
     "",
   ];
@@ -107,11 +114,9 @@ function buildCopyText(tty: TTYInfo | undefined): string {
 export function showTTYDetail(
   screen: any,
   tty: TTYInfo,
-  themeName: string,
+  theme: Theme,
   onClose: () => void
 ): TTYDetailView {
-  const theme = getTheme(themeName);
-
   const box = blessed.box({
     parent: screen,
     top: 1,
@@ -140,12 +145,38 @@ export function showTTYDetail(
 
   let currentTTY: TTYInfo | undefined = tty;
   let closed = false;
+  let cwd: string | undefined;
+  let cwdPid: number | undefined;
 
   function render(message?: string) {
-    const lines = buildLines(currentTTY, message);
+    const lines = buildLines(currentTTY, cwd, message);
     box.setLabel(` ${currentTTY?.tty ?? tty.tty} `);
     box.setContent(lines.join("\n"));
     screen.render();
+  }
+
+  function refreshCwd() {
+    const pid = currentTTY ? primaryPid(currentTTY) : undefined;
+
+    if (pid === cwdPid) {
+      return;
+    }
+
+    cwdPid = pid;
+    cwd = undefined;
+
+    if (pid === undefined) {
+      return;
+    }
+
+    void getProcessCwd(pid).then((resolved) => {
+      if (closed || cwdPid !== pid) {
+        return;
+      }
+
+      cwd = resolved;
+      render();
+    });
   }
 
   function close() {
@@ -159,7 +190,7 @@ export function showTTYDetail(
   }
 
   function copy() {
-    const text = buildCopyText(currentTTY);
+    const text = buildCopyText(currentTTY, cwd);
 
     const child = execFile("pbcopy");
 
@@ -201,12 +232,14 @@ export function showTTYDetail(
   box.key("c", copy);
 
   box.focus();
+  refreshCwd();
   render();
 
   return {
     close,
     update(nextTTY: TTYInfo | undefined) {
       currentTTY = nextTTY;
+      refreshCwd();
       render();
     },
     resize() {

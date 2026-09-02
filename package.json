@@ -10,7 +10,8 @@
     "dev": "tsx src/index.ts",
     "build": "tsc",
     "postbuild": "node scripts/prepare-bin.js",
-    "start": "node dist/index.js"
+    "start": "node dist/index.js",
+    "test": "tsx test_kill_logic.ts"
   },
   "keywords": [],
   "author": "雪代 / Yukishiro",

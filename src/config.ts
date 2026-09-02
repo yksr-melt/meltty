@@ -3,18 +3,65 @@ import os from "node:os";
 import path from "node:path";
 
 import type { MelttySettings } from "./process/types";
-import { getThemeNames } from "./ui/theme";
+import {
+  COLOR_PALETTE,
+  getThemeNames,
+  THEME_COLOR_FIELDS,
+  type Theme,
+  type ThemeOverrides,
+} from "./ui/theme";
 
 const VALID_INTERVALS = [250, 500, 1000, 2000, 5000];
+const VALID_COLORS: readonly string[] = COLOR_PALETTE;
 
 export const DEFAULT_SETTINGS: MelttySettings = {
   updateInterval: 1000,
   theme: "Default",
+  themeOverrides: {},
   showShellProcesses: false,
   showLoginProcesses: false,
   showFullCommand: false,
   compactMode: false,
 };
+
+function normalizeThemeOverrides(
+  raw: unknown,
+  themeNames: string[]
+): ThemeOverrides {
+  if (typeof raw !== "object" || raw === null) {
+    return {};
+  }
+
+  const result: ThemeOverrides = {};
+
+  for (const [themeName, override] of Object.entries(
+    raw as Record<string, unknown>
+  )) {
+    if (
+      !themeNames.includes(themeName) ||
+      typeof override !== "object" ||
+      override === null
+    ) {
+      continue;
+    }
+
+    const cleanOverride: Partial<Theme> = {};
+
+    for (const { key } of THEME_COLOR_FIELDS) {
+      const value = (override as Record<string, unknown>)[key];
+
+      if (typeof value === "string" && VALID_COLORS.includes(value)) {
+        cleanOverride[key] = value;
+      }
+    }
+
+    if (Object.keys(cleanOverride).length > 0) {
+      result[themeName] = cleanOverride;
+    }
+  }
+
+  return result;
+}
 
 function configPath(): string {
   const configHome =
@@ -39,6 +86,10 @@ function normalizeSettings(
       raw.theme && themeNames.includes(raw.theme)
         ? raw.theme
         : DEFAULT_SETTINGS.theme,
+    themeOverrides: normalizeThemeOverrides(
+      raw.themeOverrides,
+      themeNames
+    ),
     showShellProcesses:
       raw.showShellProcesses ??
       DEFAULT_SETTINGS.showShellProcesses,

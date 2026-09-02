@@ -4,45 +4,67 @@
  */
 
 import { parseCommand } from './src/command/parser';
-import { resolveKillTarget, type KillTarget } from './src/command/kill';
+import { resolveKillTarget } from './src/command/kill';
 import type { TTYInfo, ProcessInfo } from './src/process/types';
+
+function mockTTY(tty: string, processes: ProcessInfo[]): TTYInfo {
+  const rss = processes.reduce((sum, p) => sum + p.rss, 0);
+  const cpu = processes.reduce((sum, p) => sum + p.cpu, 0);
+  const active = processes.some(
+    (p) =>
+      p.category === "application" ||
+      p.category === "runtime" ||
+      p.category === "utility"
+  );
+
+  return {
+    tty,
+    processes,
+    processCount: processes.length,
+    rss,
+    cpu,
+    active,
+    status: active ? "Active" : "Idle",
+    mainProcesses: processes,
+  };
+}
 
 // Mock data for testing
 const mockTTYs: TTYInfo[] = [
-  {
-    tty: "/dev/ttys001",
-    processes: [
-      {
-        pid: 1001,
-        command: "bash",
-        displayCommand: "bash",
-        category: "shell",
-        ppid: 1,
-        startTime: "2026-08-23T10:00:00Z"
-      },
-      {
-        pid: 1002,
-        command: "node app.js",
-        displayCommand: "node app.js",
-        category: "application",
-        ppid: 1001,
-        startTime: "2026-08-23T10:05:00Z"
-      }
-    ]
-  },
-  {
-    tty: "/dev/ttys002",
-    processes: [
-      {
-        pid: 2001,
-        command: "zsh",
-        displayCommand: "zsh",
-        category: "shell",
-        ppid: 1,
-        startTime: "2026-08-23T10:00:00Z"
-      }
-    ]
-  }
+  mockTTY("/dev/ttys001", [
+    {
+      pid: 1001,
+      ppid: 1,
+      tty: "ttys001",
+      rss: 4096,
+      cpu: 0,
+      command: "bash",
+      displayCommand: "bash",
+      category: "shell",
+    },
+    {
+      pid: 1002,
+      ppid: 1001,
+      tty: "ttys001",
+      rss: 40960,
+      cpu: 1.5,
+      command: "node app.js",
+      displayCommand: "node app.js",
+      category: "application",
+    },
+  ]),
+  mockTTY("/dev/ttys002", [
+    {
+      pid: 2001,
+      ppid: 1,
+      tty: "ttys002",
+      rss: 4096,
+      cpu: 0,
+      command: "zsh",
+      displayCommand: "zsh",
+      category: "shell",
+    },
+  ]),
 ];
 
 console.log("Testing command parsing...");

@@ -72,3 +72,50 @@ export function getTheme(name: string): Theme {
 export function getThemeNames(): string[] {
   return Object.keys(themes);
 }
+
+export const THEME_COLOR_FIELDS: {
+  key: keyof Theme;
+  label: string;
+}[] = [
+  { key: "bg", label: "Background" },
+  { key: "fg", label: "Foreground" },
+  { key: "header", label: "Header" },
+  { key: "selectedFg", label: "Selected text" },
+  { key: "selectedBg", label: "Selected background" },
+  { key: "border", label: "Border" },
+  { key: "muted", label: "Muted" },
+  { key: "warning", label: "Warning" },
+  { key: "error", label: "Error" },
+  { key: "success", label: "Success" },
+];
+
+export const COLOR_PALETTE = [
+  "black",
+  "red",
+  "green",
+  "yellow",
+  "blue",
+  "magenta",
+  "cyan",
+  "white",
+  "gray",
+  "brightred",
+  "brightgreen",
+  "brightyellow",
+  "brightblue",
+  "brightmagenta",
+  "brightcyan",
+  "brightwhite",
+] as const;
+
+export type ThemeOverrides = Record<string, Partial<Theme>>;
+
+export function resolveTheme(
+  name: string,
+  overrides?: ThemeOverrides
+): Theme {
+  const base = getTheme(name);
+  const override = overrides?.[name];
+
+  return override ? { ...base, ...override } : base;
+}

@@ -1,3 +1,5 @@
+import type { ThemeOverrides } from "../ui/theme";
+
 export type ProcessCategory =
   | "shell"
   | "login"
@@ -30,6 +32,7 @@ export interface TTYInfo {
 export interface MelttySettings {
   updateInterval: number;
   theme: string;
+  themeOverrides: ThemeOverrides;
   showShellProcesses: boolean;
   showLoginProcesses: boolean;
   showFullCommand: boolean;
