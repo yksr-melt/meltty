@@ -6,9 +6,12 @@
   "bin": {
     "meltty": "dist/index.js"
   },
+  "files": [
+    "dist"
+  ],
   "scripts": {
     "dev": "tsx src/index.ts",
-    "build": "tsc",
+    "build": "rm -rf dist && tsc",
     "postbuild": "node scripts/prepare-bin.js",
     "start": "node dist/index.js",
     "test": "tsx test_kill_logic.ts"
